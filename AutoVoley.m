@@ -33,32 +33,47 @@ static void act(id game, const char *sel, id c) {
     ((void (*)(id, SEL, id))objc_msgSend)(game, sel_registerName(sel), c);
 }
 
+static int lastDir;          // -1 izquierda, 1 derecha, 0 quieto
+static char info[96];        // datos para diagnosticar
+
+static void move(id game, id me, int dir) {
+    if (dir != lastDir) {    // detener solo al cambiar, no en cada cuadro
+        if (lastDir < 0) act(game, "stopLeftMovement:", me);
+        if (lastDir > 0) act(game, "stopRightMovement:", me);
+        lastDir = dir;
+    }
+    if (dir) {
+        flag(me, "setInputLeft:", dir < 0);
+        flag(me, "setInputRight:", dir > 0);
+    }
+}
+
 static void play(id game) {
     if (!obj(game, "_cpuPlayer")) return;              // nada en multijugador
     id me = obj(game, "_myCharacter");
     id ball = obj(game, "_ball");
     if (!me || !ball) return;
-    float bx, by, px, py, nx, ny;
+    float bx, by, px, py;
     if (!position(obj(ball, "body"), &bx, &by)) return;
     if (!position(obj(me, "body"), &px, &py)) return;
-    if (!position(obj(game, "_netBody"), &nx, &ny)) return;
+    uint8_t *b = ((void *(*)(id, SEL))objc_msgSend)(obj(ball, "body"), sel_registerName("getBody"));
+    float vx = *(float *)(b + 64);                     // velocidad del balon
+
+    float mid = num(game, "_physicalGameAreaMidwidth"); // la red esta en el centro
+    if (mid <= 0) return;
+    float side = px < mid ? -1 : 1;
+    float future = bx + vx * 0.25f;                    // a donde va el balon
+    BOOL mine = (future - mid) * side > 0;
+    float target = mine ? future + side * mid * 0.06f : mid + side * mid * 0.5f;
+    float dx = target - px;
+    int dir = dx > mid * 0.03f ? 1 : (dx < -mid * 0.03f ? -1 : 0);
+    move(game, me, dir);
+    snprintf(info, sizeof info, "ON  P %.1f  B %.1f  R %.1f  D %d", px, bx, mid, dir);
 
     float unit = fabsf(num(game, "_jumpHeight"));
     if (unit <= 0) unit = 1;
-    float side = px < nx ? -1 : 1;                     // lado de tu Pou
-    BOOL mine = (bx - nx) * side > 0;
-    float target = mine ? bx + side * unit * 0.2f      // un poco detras del balon
-                        : nx + side * unit * 1.5f;     // posicion de espera
-    float dx = target - px, margin = unit * 0.1f;
-
-    BOOL left = dx < -margin, right = dx > margin;
-    flag(me, "setInputLeft:", left);
-    flag(me, "setInputRight:", right);
-    if (!left) act(game, "stopLeftMovement:", me);
-    if (!right) act(game, "stopRightMovement:", me);
-
     CFTimeInterval now = CACurrentMediaTime();
-    if (mine && fabsf(bx - px) < unit * 0.5f && fabsf(by - py) < unit * 1.6f && now - lastJump > 0.6) {
+    if ((bx - mid) * side > 0 && fabsf(bx - px) < unit * 0.5f && fabsf(by - py) < unit * 1.6f && now - lastJump > 0.6) {
         act(game, "jumpCharacter:", me);
         lastJump = now;
     }
@@ -79,7 +94,7 @@ static void showButton(void) {
         button = [UIButton buttonWithType:UIButtonTypeSystem];
         button.backgroundColor = UIColor.whiteColor;
         button.layer.cornerRadius = 8;
-        button.frame = CGRectMake(w.bounds.size.width / 2 - 50, w.bounds.size.height - 50, 100, 36);
+        button.frame = CGRectMake(w.bounds.size.width / 2 - 120, w.bounds.size.height - 50, 240, 36);
         [button setTitle:@"AUTO OFF" forState:UIControlStateNormal];
         [button addTarget:AVButton.class action:@selector(tap) forControlEvents:UIControlEventTouchUpInside];
     }
@@ -90,7 +105,14 @@ static void showButton(void) {
 static void newUpdate(id self, SEL _cmd, double t) {
     lastFrame = CACurrentMediaTime();
     showButton();
-    if (autoOn) play(self);
+    if (autoOn) {
+        play(self);
+        [button setTitle:[NSString stringWithUTF8String:info] forState:UIControlStateNormal];
+    }
+    else if (lastDir) {
+        id me = obj(self, "_myCharacter");
+        if (me) move(self, me, 0);                     // al apagar, se detiene
+    }
     origUpdate(self, _cmd, t);
 }
 
