@@ -67,24 +67,23 @@ static void play(id game) {
     if (!obj(game, "_cpuPlayer")) return;              // nada en multijugador
     id me = obj(game, "_myCharacter");
     id ball = obj(game, "_ball");
-    id world = obj(game, "_world");
-    if (!me || !ball || !world) return;
+    if (!me || !ball) return;
     float bx, by, px, py;
     if (!position(obj(ball, "body"), &bx, &by)) return;
     if (!position(obj(me, "body"), &px, &py)) return;
     uint8_t *b = ((void *(*)(id, SEL))objc_msgSend)(obj(ball, "body"), sel_registerName("getBody"));
     float vx = *(float *)(b + 64), vy = *(float *)(b + 68);
-    Ivar gv = class_getInstanceVariable(object_getClass(world), "_gravity");
-    if (!gv) return;
-    float g = *(float *)((uint8_t *)(__bridge void *)world + ivar_getOffset(gv) + 4);
     float mid = num(game, "_physicalGameAreaMidwidth");
-    if (mid <= 0 || g == 0) return;
-
-    float sg = g > 0 ? 1 : -1;
+    if (mid <= 0) return;
+    // el balon esta casi siempre encima del Pou: de ahi sale hacia donde es "abajo"
+    static float sg = 1;
+    if (fabsf(py - by) > mid * 0.3f) sg = py > by ? 1 : -1;
+    float g = fabsf(num(game, "_gravity")) * sg;
+    BOOL known = fabsf(g) > 0.5f && fabsf(g) < 200;    // si no, usar el metodo de la v2
     float side = px < mid ? -1 : 1;                    // lado de tu Pou
     float r = mid * 0.065f;                            // radio aproximado del balon
     BOOL still = fabsf(vx) + fabsf(vy) < 0.01f;        // balon sin lanzar
-    float land = still ? bx : landing(bx, by, vx, vy, g, py - sg * mid * 0.15f, mid, r);
+    float land = still ? bx : !known ? bx + vx * 0.25f : landing(bx, by, vx, vy, g, py - sg * mid * 0.15f, mid, r);
     BOOL mine = (land - mid) * side > 0;
 
     // colocarse un poco detras del punto de caida; mas si esta lejos de la red
@@ -105,7 +104,7 @@ static void play(id game) {
     if (!dir || fabsf(px - oldX) > mid * 0.005f) { oldX = px; movedAt = now; }
     if (dir && now - movedAt > 0.25) { move(game, me, 0); movedAt = now; }
     else move(game, me, dir);
-    snprintf(info, sizeof info, "ON  P %.1f  B %.1f  C %.1f  D %d", px, bx, land, dir);
+    snprintf(info, sizeof info, "V4  P %.1f  B %.1f  C %.1f  D %d", px, bx, land, dir);
 
     float unit = fabsf(num(game, "_jumpHeight"));
     if (unit <= 0) unit = 1;
@@ -122,6 +121,7 @@ static void play(id game) {
 @implementation AVButton
 + (void)tap {
     autoOn = !autoOn;
+    snprintf(info, sizeof info, "V4 sin datos");
     [button setTitle:autoOn ? @"AUTO ON" : @"AUTO OFF" forState:UIControlStateNormal];
 }
 @end
@@ -130,7 +130,8 @@ static void showButton(void) {
     UIWindow *w = UIApplication.sharedApplication.keyWindow;
     if (!w) return;
     if (!button) {
-        button = [UIButton buttonWithType:UIButtonTypeSystem];
+        button = [UIButton buttonWithType:UIButtonTypeCustom];
+        [button setTitleColor:UIColor.blueColor forState:UIControlStateNormal];
         button.backgroundColor = UIColor.whiteColor;
         button.layer.cornerRadius = 8;
         button.frame = CGRectMake(w.bounds.size.width / 2 - 120, w.bounds.size.height - 50, 240, 36);
