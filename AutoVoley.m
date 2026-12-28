@@ -48,34 +48,73 @@ static void move(id game, id me, int dir) {
     }
 }
 
+// Simula el vuelo del balon (con rebotes) hasta la altura de golpe
+static float landing(float x, float y, float vx, float vy, float g, float hitY, float mid, float r) {
+    float sg = g > 0 ? 1 : -1;                         // signo hacia abajo
+    float dt = 1.0f / 120;
+    for (int i = 0; i < 480; i++) {
+        vy += g * dt;
+        x += vx * dt;
+        y += vy * dt;
+        if (x < r)           { x = r;           vx = fabsf(vx); }
+        if (x > 2 * mid - r) { x = 2 * mid - r; vx = -fabsf(vx); }
+        if (vy * sg > 0 && (y - hitY) * sg >= 0) break;
+    }
+    return x;
+}
+
 static void play(id game) {
     if (!obj(game, "_cpuPlayer")) return;              // nada en multijugador
     id me = obj(game, "_myCharacter");
     id ball = obj(game, "_ball");
-    if (!me || !ball) return;
+    id world = obj(game, "_world");
+    if (!me || !ball || !world) return;
     float bx, by, px, py;
     if (!position(obj(ball, "body"), &bx, &by)) return;
     if (!position(obj(me, "body"), &px, &py)) return;
     uint8_t *b = ((void *(*)(id, SEL))objc_msgSend)(obj(ball, "body"), sel_registerName("getBody"));
-    float vx = *(float *)(b + 64);                     // velocidad del balon
+    float vx = *(float *)(b + 64), vy = *(float *)(b + 68);
+    Ivar gv = class_getInstanceVariable(object_getClass(world), "_gravity");
+    if (!gv) return;
+    float g = *(float *)((uint8_t *)(__bridge void *)world + ivar_getOffset(gv) + 4);
+    float mid = num(game, "_physicalGameAreaMidwidth");
+    if (mid <= 0 || g == 0) return;
 
-    float mid = num(game, "_physicalGameAreaMidwidth"); // la red esta en el centro
-    if (mid <= 0) return;
-    float side = px < mid ? -1 : 1;
-    float future = bx + vx * 0.25f;                    // a donde va el balon
-    BOOL mine = (future - mid) * side > 0;
-    float target = mine ? future + side * mid * 0.06f : mid + side * mid * 0.5f;
+    float sg = g > 0 ? 1 : -1;
+    float side = px < mid ? -1 : 1;                    // lado de tu Pou
+    float r = mid * 0.065f;                            // radio aproximado del balon
+    BOOL still = fabsf(vx) + fabsf(vy) < 0.01f;        // balon sin lanzar
+    float land = still ? bx : landing(bx, by, vx, vy, g, py - sg * mid * 0.15f, mid, r);
+    BOOL mine = (land - mid) * side > 0;
+
+    // colocarse un poco detras del punto de caida; mas si esta lejos de la red
+    static float extra;
+    float depth = fabsf(land - mid) / mid;
+    float target = mine ? land + side * mid * (0.04f + 0.05f * depth + extra)
+                        : mid + side * mid * 0.5f;
+    float lo = side < 0 ? r : mid + r, hi = side < 0 ? mid - r : 2 * mid - r;
+    target = fminf(fmaxf(target, lo), hi);
+
     float dx = target - px;
-    int dir = dx > mid * 0.03f ? 1 : (dx < -mid * 0.03f ? -1 : 0);
-    move(game, me, dir);
-    snprintf(info, sizeof info, "ON  P %.1f  B %.1f  R %.1f  D %d", px, bx, mid, dir);
+    int dir = dx > mid * 0.02f ? 1 : (dx < -mid * 0.02f ? -1 : 0);
+
+    // si quiere moverse y no avanza, reiniciar el movimiento
+    static float oldX;
+    static CFTimeInterval movedAt;
+    CFTimeInterval now = CACurrentMediaTime();
+    if (!dir || fabsf(px - oldX) > mid * 0.005f) { oldX = px; movedAt = now; }
+    if (dir && now - movedAt > 0.25) { move(game, me, 0); movedAt = now; }
+    else move(game, me, dir);
+    snprintf(info, sizeof info, "ON  P %.1f  B %.1f  C %.1f  D %d", px, bx, land, dir);
 
     float unit = fabsf(num(game, "_jumpHeight"));
     if (unit <= 0) unit = 1;
-    CFTimeInterval now = CACurrentMediaTime();
-    if ((bx - mid) * side > 0 && fabsf(bx - px) < unit * 0.5f && fabsf(by - py) < unit * 1.6f && now - lastJump > 0.6) {
+    BOOL falling = still || vy * sg > 0;
+    if ((bx - mid) * side > 0 && falling && fabsf(bx - px) < mid * 0.16f &&
+        fabsf(by - py) < unit * 1.6f && now - lastJump > 0.45) {
         act(game, "jumpCharacter:", me);
         lastJump = now;
+        extra = ((int)arc4random_uniform(7) - 3) * mid * 0.01f / mid;  // variar el tiro
     }
 }
 
