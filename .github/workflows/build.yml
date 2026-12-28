@@ -2,7 +2,7 @@ name: build
 on: [push, workflow_dispatch]
 jobs:
   dylib:
-    runs-on: macos-latest
+    runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@v4
       - run: xcrun -sdk iphoneos clang -arch arm64 -dynamiclib -fobjc-arc -miphoneos-version-min=12.0 -framework UIKit -framework Foundation -framework QuartzCore AutoVoley.m -o AutoVoley.dylib
