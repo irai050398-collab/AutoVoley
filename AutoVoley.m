@@ -6,7 +6,7 @@
 
 static BOOL autoOn = NO;
 static UIButton *button;
-static CFTimeInterval lastFrame, lastJump;
+static CFTimeInterval lastFrame;
 static void (*origUpdate)(id, SEL, double);
 
 static id obj(id o, const char *n) {
@@ -36,86 +36,99 @@ static void act(id game, const char *sel, id c) {
 static int lastDir;          // -1 izquierda, 1 derecha, 0 quieto
 static char info[96];        // datos para diagnosticar
 
-static void move(id game, id me, int dir) {
-    if (dir != lastDir) {    // detener solo al cambiar, no en cada cuadro
-        if (lastDir < 0) act(game, "stopLeftMovement:", me);
-        if (lastDir > 0) act(game, "stopRightMovement:", me);
-        lastDir = dir;
-    }
-    if (dir) {
-        flag(me, "setInputLeft:", dir < 0);
-        flag(me, "setInputRight:", dir > 0);
-    }
+static BOOL yes(id o, const char *n) {
+    Ivar v = class_getInstanceVariable(object_getClass(o), n);
+    return v ? *(BOOL *)((uint8_t *)(__bridge void *)o + ivar_getOffset(v)) : NO;
+}
+static double num2(id o, const char *n) {
+    Ivar v = class_getInstanceVariable(object_getClass(o), n);
+    return v ? *(double *)((uint8_t *)(__bridge void *)o + ivar_getOffset(v)) : 0;
 }
 
+// Igual que la IA: marca las entradas izquierda / derecha / parar
+static void move(id me, int dir) {
+    if (!dir) flag(me, "setInputStopLeftOrRight:", YES);
+    flag(me, "setInputLeft:", dir < 0);
+    flag(me, "setInputRight:", dir > 0);
+    lastDir = dir;
+}
+
+// Copia de la IA del rival (updateGame:), reflejada a tu lado
 static void play(id game) {
     if (!obj(game, "_cpuPlayer")) return;              // nada en multijugador
     id me = obj(game, "_myCharacter");
     id ball = obj(game, "_ball");
     if (!me || !ball) return;
+    if (yes(game, "_waitingForNewRound") || yes(game, "_waitingForGameOver")) return;
     float bx, by, px, py;
     if (!position(obj(ball, "body"), &bx, &by)) return;
     if (!position(obj(me, "body"), &px, &py)) return;
     uint8_t *b = ((void *(*)(id, SEL))objc_msgSend)(obj(ball, "body"), sel_registerName("getBody"));
     float vx = *(float *)(b + 64), vy = *(float *)(b + 68);
-    float mid = num(game, "_physicalGameAreaMidwidth");
-    if (mid <= 0) return;
-    // el balon esta casi siempre encima del Pou: de ahi sale hacia donde es "abajo"
-    static float sg = 1;
-    if (fabsf(py - by) > mid * 0.3f) sg = py > by ? 1 : -1;
-    float g = fabsf(num(game, "_gravity")) * sg;
-    BOOL known = fabsf(g) > 0.5f && fabsf(g) < 200;    // si no, usar el metodo de la v2
-    float side = px < mid ? -1 : 1;                    // lado de tu Pou
-    float r = mid * 0.065f;                            // radio aproximado del balon
-    BOOL still = fabsf(vx) + fabsf(vy) < 0.01f;        // balon sin lanzar
-    // perseguir el balon todo el tiempo que este en tu campo
-    BOOL mine = (bx - mid) * side > 0;
-    float follow = still ? bx : bx + vx * 0.12f;       // adelantarse un poco
 
-    // toques que ya lleva tu lado
-    int hits = 0;
-    id player = obj(game, side < 0 ? "_leftPlayer" : "_rightPlayer");
-    if (player) {
-        Ivar h = class_getInstanceVariable(object_getClass(player), "numBallHits");
-        if (h) hits = *(int *)((uint8_t *)(__bridge void *)player + ivar_getOffset(h));
+    float W = num(game, "_physicalGameAreaWidth");
+    if (W <= 0) return;
+    BOOL mirror = yes(game, "_iAmOnLeft");             // la IA esta escrita para la derecha
+    if (mirror) { bx = W - bx; px = W - px; vx = -vx; }
+
+    static float target;
+    static BOOL committed;                             // va a un punto calculado
+    static CFTimeInterval serveAt;
+    CFTimeInterval now = CACurrentMediaTime();
+    float zone = num(game, "_aiBallActiveZoneStartX");
+    float home = num(game, "_aiIdleCenterX");
+
+    if (yes(game, "_ballNotYetShot")) {                // saque
+        committed = NO;
+        target = home;
+        move(me, 0);
+        if (bx > zone) {
+            if (!serveAt) serveAt = now + 0.7;
+            else if (now > serveAt) { act(game, "jumpCharacter:", me); serveAt = now + 1.0; }
+        }
+        snprintf(info, sizeof info, "V7  saque");
+        return;
     }
+    serveAt = 0;
 
-    // quedarse un poco detras del balon; mas si ya lleva toques
-    static float extra;
-    float depth = fabsf(follow - mid) / mid;
-    float target = mine ? follow + side * mid * (0.04f + 0.04f * depth + 0.025f * hits + extra)
-                        : mid + side * mid * 0.5f;     // balon rival: centro de tu campo
-    float lo = side < 0 ? r : mid + r, hi = side < 0 ? mid - r : 2 * mid - r;
-    target = fminf(fmaxf(target, lo), hi);
+    if (bx <= zone) {                                  // balon rival: volver al centro
+        target = home;
+        committed = NO;
+    } else {
+        float offset = px < bx ? 0.300000f : 0.200000f;       // mismas distancias que la IA
+        if (!committed) target = bx + offset;          // perseguir el balon
+
+        float h = num(game, "_jumpHeight");
+        float g = num(game, "_gravity");
+        if (by >= h) {
+            if (vy < 6 && g > 0) {                     // nivel 3 de la IA
+                float disc = vy * vy - 2 * g * (h - by);
+                double t = (sqrt(disc > 0 ? disc : 0) + vy) / g;
+                if (t < num2(game, "_aiTimeToReachJumpHeight")) {
+                    float x = bx + (float)t * vx;      // donde estara el balon
+                    if (x < W) act(game, "jumpCharacter:", me);
+                    else x = W - (x - W);              // rebote en la pared
+                    target = x + offset;
+                    committed = YES;
+                }
+            }
+        } else {
+            act(game, "jumpCharacter:", me);
+        }
+    }
 
     float dx = target - px;
-    int dir = dx > mid * 0.02f ? 1 : (dx < -mid * 0.02f ? -1 : 0);
-
-    // si quiere moverse y no avanza, reiniciar el movimiento
-    static float oldX;
-    static CFTimeInterval movedAt;
-    CFTimeInterval now = CACurrentMediaTime();
-    if (!dir || fabsf(px - oldX) > mid * 0.005f) { oldX = px; movedAt = now; }
-    if (dir && now - movedAt > 0.25) { move(game, me, 0); movedAt = now; }
-    else move(game, me, dir);
-    snprintf(info, sizeof info, "V6  P %.1f  B %.1f  O %.1f  T %d", px, bx, target, hits);
-
-    float unit = fabsf(num(game, "_jumpHeight"));
-    if (unit <= 0) unit = 1;
-    BOOL falling = still || vy * sg > 0;
-    if ((bx - mid) * side > 0 && falling && fabsf(bx - px) < mid * 0.16f &&
-        fabsf(by - py) < unit * 1.6f && now - lastJump > 0.45) {
-        act(game, "jumpCharacter:", me);
-        lastJump = now;
-        extra = ((int)arc4random_uniform(7) - 3) * mid * 0.01f / mid;  // variar el tiro
-    }
+    int dir = fabsf(dx) >= 0.1f ? (dx > 0 ? 1 : -1) : 0;
+    if (!dir) committed = NO;
+    move(me, mirror ? -dir : dir);
+    snprintf(info, sizeof info, "V7  P %.1f  B %.1f  O %.1f", px, bx, target);
 }
 
 @interface AVButton : NSObject @end
 @implementation AVButton
 + (void)tap {
     autoOn = !autoOn;
-    snprintf(info, sizeof info, "V6 sin datos");
+    snprintf(info, sizeof info, "V7 sin datos");
     [button setTitle:autoOn ? @"AUTO ON" : @"AUTO OFF" forState:UIControlStateNormal];
 }
 @end
@@ -145,7 +158,7 @@ static void newUpdate(id self, SEL _cmd, double t) {
     }
     else if (lastDir) {
         id me = obj(self, "_myCharacter");
-        if (me) move(self, me, 0);                     // al apagar, se detiene
+        if (me) move(me, 0);                     // al apagar, se detiene
     }
     origUpdate(self, _cmd, t);
 }
