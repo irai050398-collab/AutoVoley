@@ -48,21 +48,6 @@ static void move(id game, id me, int dir) {
     }
 }
 
-// Simula el vuelo del balon (con rebotes) hasta la altura de golpe
-static float landing(float x, float y, float vx, float vy, float g, float hitY, float mid, float r) {
-    float sg = g > 0 ? 1 : -1;                         // signo hacia abajo
-    float dt = 1.0f / 120;
-    for (int i = 0; i < 480; i++) {
-        vy += g * dt;
-        x += vx * dt;
-        y += vy * dt;
-        if (x < r)           { x = r;           vx = fabsf(vx); }
-        if (x > 2 * mid - r) { x = 2 * mid - r; vx = -fabsf(vx); }
-        if (vy * sg > 0 && (y - hitY) * sg >= 0) break;
-    }
-    return x;
-}
-
 static void play(id game) {
     if (!obj(game, "_cpuPlayer")) return;              // nada en multijugador
     id me = obj(game, "_myCharacter");
@@ -83,8 +68,9 @@ static void play(id game) {
     float side = px < mid ? -1 : 1;                    // lado de tu Pou
     float r = mid * 0.065f;                            // radio aproximado del balon
     BOOL still = fabsf(vx) + fabsf(vy) < 0.01f;        // balon sin lanzar
-    float land = still ? bx : !known ? bx + vx * 0.25f : landing(bx, by, vx, vy, g, py - sg * mid * 0.15f, mid, r);
-    BOOL mine = (land - mid) * side > 0;
+    // perseguir el balon todo el tiempo que este en tu campo
+    BOOL mine = (bx - mid) * side > 0;
+    float follow = still ? bx : bx + vx * 0.12f;       // adelantarse un poco
 
     // toques que ya lleva tu lado
     int hits = 0;
@@ -94,13 +80,11 @@ static void play(id game) {
         if (h) hits = *(int *)((uint8_t *)(__bridge void *)player + ivar_getOffset(h));
     }
 
-    // colocarse un poco detras del punto de caida; mas si esta lejos de la red
+    // quedarse un poco detras del balon; mas si ya lleva toques
     static float extra;
-    float depth = fabsf(land - mid) / mid;
-    // primer toque: suave para colocarla; despues: empujarla hacia la red
-    float push = hits == 0 ? 0.035f : (hits == 1 ? 0.09f : 0.12f);
-    float target = mine ? land + side * mid * (push + 0.025f * depth + extra)
-                        : mid + side * mid * 0.5f;
+    float depth = fabsf(follow - mid) / mid;
+    float target = mine ? follow + side * mid * (0.04f + 0.04f * depth + 0.025f * hits + extra)
+                        : mid + side * mid * 0.5f;     // balon rival: centro de tu campo
     float lo = side < 0 ? r : mid + r, hi = side < 0 ? mid - r : 2 * mid - r;
     target = fminf(fmaxf(target, lo), hi);
 
@@ -114,15 +98,12 @@ static void play(id game) {
     if (!dir || fabsf(px - oldX) > mid * 0.005f) { oldX = px; movedAt = now; }
     if (dir && now - movedAt > 0.25) { move(game, me, 0); movedAt = now; }
     else move(game, me, dir);
-    snprintf(info, sizeof info, "V5  P %.1f  B %.1f  C %.1f  T %d", px, bx, land, hits);
+    snprintf(info, sizeof info, "V6  P %.1f  B %.1f  O %.1f  T %d", px, bx, target, hits);
 
     float unit = fabsf(num(game, "_jumpHeight"));
     if (unit <= 0) unit = 1;
     BOOL falling = still || vy * sg > 0;
-    BOOL nearNet = fabsf(px - mid) < mid * 0.35f;
-    // sin salto el golpe es mas suave: saltar solo al sacar, atacar o salvar
-    BOOL wantJump = still || (nearNet && hits >= 1) || hits >= 2;
-    if (wantJump && (bx - mid) * side > 0 && falling && fabsf(bx - px) < mid * 0.16f &&
+    if ((bx - mid) * side > 0 && falling && fabsf(bx - px) < mid * 0.16f &&
         fabsf(by - py) < unit * 1.6f && now - lastJump > 0.45) {
         act(game, "jumpCharacter:", me);
         lastJump = now;
@@ -134,7 +115,7 @@ static void play(id game) {
 @implementation AVButton
 + (void)tap {
     autoOn = !autoOn;
-    snprintf(info, sizeof info, "V5 sin datos");
+    snprintf(info, sizeof info, "V6 sin datos");
     [button setTitle:autoOn ? @"AUTO ON" : @"AUTO OFF" forState:UIControlStateNormal];
 }
 @end
