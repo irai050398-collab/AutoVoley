@@ -141,7 +141,7 @@ static void showButton(void) {
         [button setTitleColor:UIColor.blueColor forState:UIControlStateNormal];
         button.backgroundColor = UIColor.whiteColor;
         button.layer.cornerRadius = 8;
-        button.frame = CGRectMake(w.bounds.size.width / 2 - 120, w.bounds.size.height - 50, 240, 36);
+        button.frame = CGRectMake(w.bounds.size.width * 0.23, w.safeAreaInsets.top + 8, 120, 34);
         [button setTitle:@"AUTO OFF" forState:UIControlStateNormal];
         [button addTarget:AVButton.class action:@selector(tap) forControlEvents:UIControlEventTouchUpInside];
     }
@@ -154,7 +154,6 @@ static void newUpdate(id self, SEL _cmd, double t) {
     showButton();
     if (autoOn) {
         play(self);
-        [button setTitle:[NSString stringWithUTF8String:info] forState:UIControlStateNormal];
     }
     else if (lastDir) {
         id me = obj(self, "_myCharacter");
