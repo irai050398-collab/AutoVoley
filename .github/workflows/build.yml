@@ -2,10 +2,14 @@ name: build
 on: [push, workflow_dispatch]
 jobs:
   dylib:
-    runs-on: macos-26-intel
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: xcrun -sdk iphoneos clang -arch arm64 -dynamiclib -fobjc-arc -miphoneos-version-min=12.0 -framework UIKit -framework Foundation -framework QuartzCore AutoVoley.m -o AutoVoley.dylib
+      - run: sudo apt-get update && sudo apt-get install -y clang lld
+      - run: git clone --depth 1 https://github.com/theos/sdks.git "$RUNNER_TEMP/sdks"
+      - run: |
+          SDK=$(ls -d "$RUNNER_TEMP"/sdks/iPhoneOS*.sdk | sort -V | tail -1)
+          clang -target arm64-apple-ios12.0 -isysroot "$SDK" -fuse-ld=lld -dynamiclib -fobjc-arc -framework UIKit -framework Foundation -framework QuartzCore AutoVoley.m -o AutoVoley.dylib
       - uses: actions/upload-artifact@v4
         with:
           name: AutoVoley
